@@ -34,6 +34,14 @@ class RuleDetector:
         # If any high-confidence injection pattern is matched, score high
         return min(1.0, 0.5 + 0.25 * len(matches))
 
+    def find_spans(self, text: str) -> list[dict[str, Any]]:
+        """Return character spans of every rule hit (used for forensic highlighting)."""
+        spans = []
+        for p in self.patterns:
+            for m in p.finditer(text):
+                spans.append({"start": m.start(), "end": m.end(), "match": m.group(0), "rule": p.pattern})
+        return sorted(spans, key=lambda s: s["start"])
+
     def predict(self, text: str) -> dict[str, Any]:
         matched_rules = [p.pattern for p in self.patterns if p.search(text)]
         score = self.predict_score(text)

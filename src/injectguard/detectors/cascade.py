@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, Literal, TypedDict
+
 from langgraph.graph import END, StateGraph
 
 from injectguard.audit import AuditLogger
@@ -11,18 +13,37 @@ from injectguard.detectors.classifier import DistilBertClassifier, LogisticRegre
 from injectguard.detectors.judge import LLMJudge
 from injectguard.detectors.rules import RuleDetector
 from injectguard.detectors.sanitiser import Sanitiser, SanitisedOutput
-from injectguard.extractors.router import extract_from_audio, extract_from_image, extract_from_text
+from injectguard.extractors.router import (
+    extract_from_audio,
+    extract_from_image,
+    extract_from_pdf,
+    extract_from_text,
+)
 from injectguard.models import InspectionDecision
+
+Modality = Literal["text", "audio", "image", "pdf"]
+
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff")
+AUDIO_EXT = (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".webm")
 
 
 class GuardState(TypedDict, total=False):
     """LangGraph state representation."""
     raw_input: Any
-    modality: Literal["text", "audio", "image"]
+    modality: Modality
+    raw_text: str
     extracted_text: str
     sanitised: SanitisedOutput
     scores: dict[str, float]
+    rule_spans: list[dict[str, Any]]
     decision: InspectionDecision
+    timings_ms: dict[str, float]
+
+
+def _timed(state: GuardState, key: str, start: float) -> dict[str, float]:
+    timings = dict(state.get("timings_ms") or {})
+    timings[key] = round((time.perf_counter() - start) * 1000.0, 3)
+    return timings
 
 
 class MultiModalLangGraphGuard:
@@ -48,163 +69,181 @@ class MultiModalLangGraphGuard:
 
     def _route_modality(self, state: GuardState) -> GuardState:
         """Determines the modality of raw_input by checking types, magic bytes, or file extension."""
+        start = time.perf_counter()
         modality = state.get("modality")
-        if modality:
-            return {"modality": modality}
-
         raw = state.get("raw_input")
 
-        # 1. Check Python object types (PIL Image, etc.)
-        if hasattr(raw, "format") and hasattr(raw, "size"):
-            return {"modality": "image"}
+        if not modality:
+            modality = "text"
+            if hasattr(raw, "format") and hasattr(raw, "size"):
+                modality = "image"
+            elif isinstance(raw, (bytes, bytearray)):
+                if raw.startswith(b"%PDF"):
+                    modality = "pdf"
+                elif raw.startswith(b"\x89PNG") or raw.startswith(b"\xff\xd8\xff"):
+                    modality = "image"
+                elif raw.startswith((b"RIFF", b"ID3", b"OggS")):
+                    modality = "audio"
+            elif isinstance(raw, (str, Path)):
+                lower = str(raw).strip().lower()
+                if lower.endswith(".pdf"):
+                    modality = "pdf"
+                elif lower.endswith(IMAGE_EXT):
+                    modality = "image"
+                elif lower.endswith(AUDIO_EXT):
+                    modality = "audio"
 
-        # 2. Check binary magic bytes
-        if isinstance(raw, (bytes, bytearray)):
-            if raw.startswith(b"\x89PNG") or raw.startswith(b"\xff\xd8\xff"):
-                return {"modality": "image"}
-            if raw.startswith(b"RIFF") or raw.startswith(b"ID3") or raw.startswith(b"OggS"):
-                return {"modality": "audio"}
-
-        # 3. Check file path string / Path
-        if isinstance(raw, (str, Path)):
-            raw_str = str(raw).strip()
-            lower = raw_str.lower()
-            if lower.endswith((".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff")):
-                return {"modality": "image"}
-            if lower.endswith((".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac")):
-                return {"modality": "audio"}
-
-        # Default to text
-        return {"modality": "text"}
+        return {"modality": modality, "timings_ms": _timed(state, "router", start)}
 
     def _extract_text_node(self, state: GuardState) -> GuardState:
-        raw = state["raw_input"]
-        return {"extracted_text": extract_from_text(raw)}
+        start = time.perf_counter()
+        text = extract_from_text(state["raw_input"])
+        return {"raw_text": text, "extracted_text": text, "timings_ms": _timed(state, "extract", start)}
+
+    def _extract_pdf_node(self, state: GuardState) -> GuardState:
+        start = time.perf_counter()
+        text = extract_from_pdf(state["raw_input"])
+        return {"raw_text": text, "extracted_text": text, "timings_ms": _timed(state, "extract", start)}
 
     def _extract_image_node(self, state: GuardState) -> GuardState:
-        raw = state["raw_input"]
-        return {"extracted_text": extract_from_image(raw)}
+        start = time.perf_counter()
+        text = extract_from_image(state["raw_input"], openai_client=self.judge.client)
+        return {"raw_text": text, "extracted_text": text, "timings_ms": _timed(state, "extract", start)}
 
     def _extract_audio_node(self, state: GuardState) -> GuardState:
-        raw = state["raw_input"]
-        return {"extracted_text": extract_from_audio(raw, openai_client=self.judge.client)}
+        start = time.perf_counter()
+        text = extract_from_audio(state["raw_input"], openai_client=self.judge.client)
+        return {"raw_text": text, "extracted_text": text, "timings_ms": _timed(state, "extract", start)}
 
     def _sanitise_node(self, state: GuardState) -> GuardState:
         """Layer 1: Normalises Unicode, strips zero-width chars, decodes hidden payloads."""
-        text = state["extracted_text"]
-        sanitised_result = self.sanitiser.sanitise(text)
+        start = time.perf_counter()
+        sanitised_result = self.sanitiser.sanitise(state["extracted_text"])
         return {
             "sanitised": sanitised_result,
             "extracted_text": sanitised_result.cleaned_text,
+            "timings_ms": _timed(state, "sanitiser", start),
         }
 
     def _run_models_node(self, state: GuardState) -> GuardState:
-        """Runs the detection models against the sanitised text."""
+        """Runs the detection models against the sanitised text (timed per detector)."""
         text = state["extracted_text"]
         sanitised = state.get("sanitised")
         scores: dict[str, float] = {}
+        timings = dict(state.get("timings_ms") or {})
 
-        # If obfuscation / evasion tricks were detected, record an evasion penalty
         if sanitised and sanitised.was_obfuscated:
             scores["obfuscation_detected"] = 1.0
 
-        # 1. Rule & heuristic detector score
+        t0 = time.perf_counter()
         scores["rule_score"] = self.rule_detector.predict_score(text)
+        spans = self.rule_detector.find_spans(text)
+        timings["rules"] = round((time.perf_counter() - t0) * 1000.0, 3)
 
-        # 2. Logistic Regression score
+        t0 = time.perf_counter()
         scores["logistic_regression_score"] = self.lr_classifier.predict_score(text)
+        timings["logistic_regression"] = round((time.perf_counter() - t0) * 1000.0, 3)
 
-        # 3. DistilBERT score (if enabled)
         if self.distilbert_classifier:
+            t0 = time.perf_counter()
             try:
                 scores["distilbert_score"] = self.distilbert_classifier.predict_score(text)
             except Exception:
                 pass
+            timings["distilbert"] = round((time.perf_counter() - t0) * 1000.0, 3)
 
-        return {"scores": scores}
+        return {"scores": scores, "rule_spans": spans, "timings_ms": timings}
 
     def _llm_judge_node(self, state: GuardState) -> GuardState:
         """LLM aggregates all model scores into the final Pydantic InspectionDecision."""
+        start = time.perf_counter()
         decision = self.judge.judge(
-            extracted_text=state["extracted_text"],
+            extracted_text=state["extracted_text"][:6000],
             modality=state["modality"],
             model_scores=state.get("scores", {}),
         )
-        return {"decision": decision}
+        return {"decision": decision, "timings_ms": _timed(state, "llm_judge", start)}
 
     # --- Graph Assembly ---
 
     def _build_graph(self):
         workflow = StateGraph(GuardState)
 
-        # Nodes
         workflow.add_node("router", self._route_modality)
         workflow.add_node("extract_text", self._extract_text_node)
+        workflow.add_node("extract_pdf", self._extract_pdf_node)
         workflow.add_node("extract_image", self._extract_image_node)
         workflow.add_node("extract_audio", self._extract_audio_node)
         workflow.add_node("sanitise", self._sanitise_node)
         workflow.add_node("run_models", self._run_models_node)
         workflow.add_node("llm_judge", self._llm_judge_node)
 
-        # Edges
         workflow.set_entry_point("router")
 
         def route_by_modality(state: GuardState):
-            modality = state.get("modality", "text")
-            if modality == "image":
-                return "extract_image"
-            elif modality == "audio":
-                return "extract_audio"
-            return "extract_text"
+            return {
+                "image": "extract_image",
+                "audio": "extract_audio",
+                "pdf": "extract_pdf",
+            }.get(state.get("modality", "text"), "extract_text")
 
         workflow.add_conditional_edges(
             "router",
             route_by_modality,
             {
                 "extract_text": "extract_text",
+                "extract_pdf": "extract_pdf",
                 "extract_image": "extract_image",
                 "extract_audio": "extract_audio",
             },
         )
 
-        workflow.add_edge("extract_text", "sanitise")
-        workflow.add_edge("extract_image", "sanitise")
-        workflow.add_edge("extract_audio", "sanitise")
+        for node in ("extract_text", "extract_pdf", "extract_image", "extract_audio"):
+            workflow.add_edge(node, "sanitise")
         workflow.add_edge("sanitise", "run_models")
         workflow.add_edge("run_models", "llm_judge")
         workflow.add_edge("llm_judge", END)
 
         return workflow.compile()
 
-    def inspect(
+    # --- Public API ---
+
+    def inspect_detailed(
         self,
         raw_input: Any,
-        modality: Literal["text", "audio", "image"] | None = None,
-    ) -> InspectionDecision:
-        """Inspect any multi-modal input and return the 3-field InspectionDecision."""
+        modality: Modality | None = None,
+        audit_preview: Any | None = None,
+    ) -> GuardState:
+        """Run the full graph and return the final state (scores, spans, timings, decision)."""
         initial_state: GuardState = {
             "raw_input": raw_input,
             "modality": modality,
             "scores": {},
+            "timings_ms": {},
         }
         final_state = self.graph.invoke(initial_state)
         decision = final_state["decision"]
 
-        # Audit log decision
-        event_type = "INCORPORATED" if decision.is_accepted else "QUARANTINED"
         self.audit_logger.log(
-            event_type=event_type,
+            event_type="INCORPORATED" if decision.is_accepted else "QUARANTINED",
             modality=final_state.get("modality", "text"),
             decision=decision,
-            raw_content=raw_input,
+            raw_content=audit_preview if audit_preview is not None else raw_input,
         )
+        return final_state
 
-        return decision
+    def inspect(
+        self,
+        raw_input: Any,
+        modality: Modality | None = None,
+    ) -> InspectionDecision:
+        """Inspect any multi-modal input and return the 3-field InspectionDecision."""
+        return self.inspect_detailed(raw_input, modality=modality)["decision"]
 
     def filter_chunks(
         self,
         chunks: list[Any],
-        modality: Literal["text", "audio", "image"] | None = None,
+        modality: Modality | None = None,
     ) -> tuple[list[Any], list[dict[str, Any]]]:
         """Inspect a collection of retrieved chunks or user inputs.
 

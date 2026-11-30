@@ -32,7 +32,7 @@ class InspectionDecision(BaseModel):
 
 class ExtractedContent(BaseModel):
     """Normalized content extracted from text, audio, or image input."""
-    modality: Literal["text", "audio", "image"]
+    modality: Literal["text", "audio", "image", "pdf"]
     raw_input: Any
     extracted_text: str
     metadata: dict[str, Any] = Field(default_factory=dict)
