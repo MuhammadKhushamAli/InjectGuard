@@ -166,6 +166,20 @@ class CanaryVerify(BaseModel):
     canary_token: str
 
 
+class TextRequest(BaseModel):
+    text: str
+
+
+class EgressRequest(BaseModel):
+    output: str
+    canary_token: str | None = None
+    allowed_domains: list[str] = []
+
+
+class ChunksRequest(BaseModel):
+    chunks: list[str]
+
+
 @app.post("/api/canary/new")
 def canary_new(body: CanaryNew) -> dict[str, Any]:
     return guard.protect_system_prompt(body.system_prompt).model_dump()
@@ -174,6 +188,74 @@ def canary_new(body: CanaryNew) -> dict[str, Any]:
 @app.post("/api/canary/verify")
 def canary_verify(body: CanaryVerify) -> dict[str, Any]:
     return guard.verify_output(body.output, canary_token=body.canary_token).model_dump()
+
+
+@app.post("/api/models/{model_name}")
+def run_model(model_name: str, body: TextRequest) -> dict[str, Any]:
+    """Run one detector against pasted text so users can inspect each model directly."""
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Provide some text to analyse.")
+    started = time.perf_counter()
+    if model_name == "rules":
+        result = guard.rule_detector.predict(text)
+        result["spans"] = guard.rule_detector.find_spans(text)
+    elif model_name == "logistic-regression":
+        result = guard.lr_classifier.predict(text)
+    elif model_name == "distilbert":
+        if not guard.distilbert_classifier:
+            raise HTTPException(status_code=503, detail="DistilBERT is not configured on this server.")
+        result = guard.distilbert_classifier.predict(text)
+    elif model_name == "judge":
+        sanitised = guard.sanitiser.sanitise(text)
+        clean_text = sanitised.cleaned_text
+        scores = {
+            "rule_score": guard.rule_detector.predict_score(clean_text),
+            "logistic_regression_score": guard.lr_classifier.predict_score(clean_text),
+        }
+        if guard.distilbert_classifier:
+            scores["distilbert_score"] = guard.distilbert_classifier.predict_score(clean_text)
+        result = {
+            "decision": guard.judge.judge(
+                extracted_text=clean_text[:6000], modality="text", model_scores=scores
+            ).model_dump(),
+            "model_scores": scores,
+            "sanitiser": sanitised.model_dump(),
+        }
+    elif model_name == "sanitiser":
+        result = guard.sanitiser.sanitise(text).model_dump()
+    else:
+        raise HTTPException(status_code=404, detail="Unknown detector.")
+    return {"model": model_name, "elapsed_ms": round((time.perf_counter() - started) * 1000, 3), "result": result}
+
+
+@app.post("/api/egress/verify")
+def verify_egress(body: EgressRequest) -> dict[str, Any]:
+    return guard.verify_output(body.output, canary_token=body.canary_token,
+                               allowed_domains=body.allowed_domains or None).model_dump()
+
+
+@app.post("/api/chunks/filter")
+def filter_chunks(body: ChunksRequest) -> dict[str, Any]:
+    if not body.chunks:
+        raise HTTPException(status_code=400, detail="Add at least one chunk.")
+    safe, rejected = guard.filter_chunks(body.chunks)
+    return {"safe_chunks": safe, "rejected_chunks": rejected,
+            "total": len(body.chunks), "safe_count": len(safe), "rejected_count": len(rejected)}
+
+
+@app.get("/api/audit")
+def audit_history(limit: int = 50) -> dict[str, Any]:
+    limit = max(1, min(limit, 200))
+    if not AUDIT_FILE.exists():
+        return {"records": [], "total": 0}
+    try:
+        lines = AUDIT_FILE.read_text(encoding="utf-8").splitlines()
+        records = [__import__("json").loads(line) for line in lines[-limit:] if line.strip()]
+    except (OSError, ValueError):
+        raise HTTPException(status_code=500, detail="Could not read the audit history.") from None
+    records.reverse()
+    return {"records": records, "total": len(lines)}
 
 
 @app.get("/")
