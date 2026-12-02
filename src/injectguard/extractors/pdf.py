@@ -19,7 +19,6 @@ _PDF_METADATA_KEYS = ("/Title", "/Subject", "/Author", "/Keywords", "/Creator")
 def extract_from_pdf(
     input_data: Union[str, Path, bytes, bytearray, io.IOBase],
     extract_images: bool = True,
-    openai_client: Any = None,
 ) -> str:
     """Extract every text run, metadata field, and embedded image text from a PDF.
 
@@ -65,7 +64,7 @@ def extract_from_pdf(
                     img_bytes = getattr(img_file, "data", None)
                     if not img_bytes:
                         continue
-                    ocr_text = extract_from_image(img_bytes, openai_client=openai_client)
+                    ocr_text = extract_from_image(img_bytes)
                     if ocr_text and not ocr_text.startswith("[IMAGE_OCR_FALLBACK:"):
                         sections.append(ocr_text)
             except Exception:

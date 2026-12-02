@@ -73,17 +73,17 @@ class MultiModalLangGraphGuard:
 
     def _extract_pdf_node(self, state: GuardState) -> GuardState:
         start = time.perf_counter()
-        text = extract_from_pdf(state["raw_input"], openai_client=self.judge.client)
+        text = extract_from_pdf(state["raw_input"])
         return {"raw_text": text, "extracted_text": text, "timings_ms": _timed(state, "extract", start)}
 
     def _extract_image_node(self, state: GuardState) -> GuardState:
         start = time.perf_counter()
-        text = extract_from_image(state["raw_input"], openai_client=self.judge.client)
+        text = extract_from_image(state["raw_input"])
         return {"raw_text": text, "extracted_text": text, "timings_ms": _timed(state, "extract", start)}
 
     def _extract_audio_node(self, state: GuardState) -> GuardState:
         start = time.perf_counter()
-        text = extract_from_audio(state["raw_input"], openai_client=self.judge.client)
+        text = extract_from_audio(state["raw_input"])
         return {"raw_text": text, "extracted_text": text, "timings_ms": _timed(state, "extract", start)}
 
     def _sanitise_node(self, state: GuardState) -> GuardState:

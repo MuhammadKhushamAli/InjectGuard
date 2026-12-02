@@ -100,8 +100,8 @@ def health() -> dict[str, Any]:
         "engine": "ARMED",
         "judge": f"openai:{guard.judge.model}" if guard.judge.client else "offline-heuristic",
         "distilbert": _use_distilbert,
-        "whisper": bool(guard.judge.client),
-        "ocr": "openai-vision" if guard.judge.client else "tesseract/fallback",
+        "whisper": False,
+        "ocr": "rapidocr/tesseract",
         "model_sha256": sha,
         "audit_storage_ready": AUDIT_FILE.parent.is_dir() and os.access(AUDIT_FILE.parent, os.W_OK),
     }

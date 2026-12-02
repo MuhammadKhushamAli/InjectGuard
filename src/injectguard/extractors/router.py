@@ -55,17 +55,16 @@ def detect_modality(
 def extract(
     raw_input: Any,
     modality: Modality | None = None,
-    openai_client: Any = None,
 ) -> str:
     """Route raw_input to the appropriate modality extractor and return extracted text."""
     resolved = detect_modality(raw_input, explicit_modality=modality)
 
     if resolved == "pdf":
-        return extract_from_pdf(raw_input, openai_client=openai_client)
+        return extract_from_pdf(raw_input)
     if resolved == "image":
-        return extract_from_image(raw_input, openai_client=openai_client)
+        return extract_from_image(raw_input)
     if resolved == "audio":
-        return extract_from_audio(raw_input, openai_client=openai_client)
+        return extract_from_audio(raw_input)
     return extract_from_text(raw_input)
 
 

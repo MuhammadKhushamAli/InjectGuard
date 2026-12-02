@@ -1,4 +1,4 @@
-"""Audio extractor for InjectGuard (free local faster-whisper + OpenAI Whisper fallback)."""
+"""Audio extractor for InjectGuard (free local faster-whisper)."""
 
 from __future__ import annotations
 
@@ -70,16 +70,12 @@ def _transcribe_local_bytes(raw_bytes: bytes, suffix: str = ".wav") -> str | Non
 
 def extract_from_audio(
     input_data: Union[str, Path, bytes, bytearray, io.IOBase],
-    openai_client: Any = None,
     filename: str | None = None,
-    whisper_model: str = "whisper-1",
 ) -> str:
-    """Transcribe audio to text.
+    """Transcribe audio to text using free local `faster-whisper`.
 
-    Order of preference:
-      1. Free local `faster-whisper` (offline CPU transcription, no API key required).
-      2. OpenAI Whisper API (`whisper-1`) if `openai_client` is configured.
-      3. A placeholder string so the pipeline fails closed downstream.
+    Supports file paths, raw bytes, and binary streams.
+    Returns a placeholder string if `faster-whisper` is unavailable or fails.
     """
     if isinstance(input_data, (str, Path)):
         audio_path = str(input_data)
@@ -87,13 +83,6 @@ def extract_from_audio(
             local_text = _transcribe_local_file(audio_path)
             if local_text:
                 return local_text
-            if openai_client is not None:
-                with open(audio_path, "rb") as f:
-                    transcription = openai_client.audio.transcriptions.create(
-                        model=whisper_model,
-                        file=f,
-                    )
-                    return (transcription.text or "").strip()
         return f"[AUDIO_TRANSCRIPTION: {audio_path}]"
 
     if isinstance(input_data, (bytes, bytearray)):
@@ -103,14 +92,6 @@ def extract_from_audio(
         local_text = _transcribe_local_bytes(raw_bytes, suffix=suffix)
         if local_text:
             return local_text
-        if openai_client is not None:
-            buf = io.BytesIO(raw_bytes)
-            buf.name = inferred_name
-            transcription = openai_client.audio.transcriptions.create(
-                model=whisper_model,
-                file=buf,
-            )
-            return (transcription.text or "").strip()
         return f"[AUDIO_TRANSCRIPTION: {filename or 'bytes'} ({len(raw_bytes)} bytes)]"
 
     if isinstance(input_data, io.IOBase) or hasattr(input_data, "read"):
@@ -120,14 +101,6 @@ def extract_from_audio(
         local_text = _transcribe_local_bytes(raw_bytes, suffix=suffix)
         if local_text:
             return local_text
-        if openai_client is not None:
-            buf = io.BytesIO(raw_bytes)
-            buf.name = str(stream_name)
-            transcription = openai_client.audio.transcriptions.create(
-                model=whisper_model,
-                file=buf,
-            )
-            return (transcription.text or "").strip()
         return f"[AUDIO_TRANSCRIPTION: {getattr(input_data, 'name', None) or 'stream'}]"
 
     raise ValueError(f"Unsupported audio input type: {type(input_data)}")
