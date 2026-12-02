@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
 
@@ -13,18 +12,12 @@ from injectguard.detectors.classifier import DistilBertClassifier, LogisticRegre
 from injectguard.detectors.judge import LLMJudge
 from injectguard.detectors.rules import RuleDetector
 from injectguard.detectors.sanitiser import Sanitiser, SanitisedOutput
-from injectguard.extractors.router import (
-    extract_from_audio,
-    extract_from_image,
-    extract_from_pdf,
-    extract_from_text,
-)
+from injectguard.extractors.audio import extract_from_audio
+from injectguard.extractors.image import extract_from_image
+from injectguard.extractors.pdf import extract_from_pdf
+from injectguard.extractors.router import Modality, detect_modality
+from injectguard.extractors.text import extract_from_text
 from injectguard.models import InspectionDecision
-
-Modality = Literal["text", "audio", "image", "pdf"]
-
-IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff")
-AUDIO_EXT = (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".webm")
 
 
 class GuardState(TypedDict, total=False):
@@ -70,29 +63,7 @@ class MultiModalLangGraphGuard:
     def _route_modality(self, state: GuardState) -> GuardState:
         """Determines the modality of raw_input by checking types, magic bytes, or file extension."""
         start = time.perf_counter()
-        modality = state.get("modality")
-        raw = state.get("raw_input")
-
-        if not modality:
-            modality = "text"
-            if hasattr(raw, "format") and hasattr(raw, "size"):
-                modality = "image"
-            elif isinstance(raw, (bytes, bytearray)):
-                if raw.startswith(b"%PDF"):
-                    modality = "pdf"
-                elif raw.startswith(b"\x89PNG") or raw.startswith(b"\xff\xd8\xff"):
-                    modality = "image"
-                elif raw.startswith((b"RIFF", b"ID3", b"OggS")):
-                    modality = "audio"
-            elif isinstance(raw, (str, Path)):
-                lower = str(raw).strip().lower()
-                if lower.endswith(".pdf"):
-                    modality = "pdf"
-                elif lower.endswith(IMAGE_EXT):
-                    modality = "image"
-                elif lower.endswith(AUDIO_EXT):
-                    modality = "audio"
-
+        modality = detect_modality(state.get("raw_input"), explicit_modality=state.get("modality"))
         return {"modality": modality, "timings_ms": _timed(state, "router", start)}
 
     def _extract_text_node(self, state: GuardState) -> GuardState:
@@ -102,7 +73,7 @@ class MultiModalLangGraphGuard:
 
     def _extract_pdf_node(self, state: GuardState) -> GuardState:
         start = time.perf_counter()
-        text = extract_from_pdf(state["raw_input"])
+        text = extract_from_pdf(state["raw_input"], openai_client=self.judge.client)
         return {"raw_text": text, "extracted_text": text, "timings_ms": _timed(state, "extract", start)}
 
     def _extract_image_node(self, state: GuardState) -> GuardState:
