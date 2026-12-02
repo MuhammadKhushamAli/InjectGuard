@@ -3,7 +3,7 @@
 
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-  const state = { modality: "pdf", file: null, presetId: null, canary: null, recorder: null, busy: false };
+  const state = { modality: "pdf", file: null, canary: null, recorder: null, busy: false };
 
   const modalities = {
     pdf: {
@@ -21,15 +21,6 @@
       accept: ".mp3,.wav,.m4a,.ogg,.flac,.webm,.aac",
       description: "Spoken words are transcribed and checked for suspicious instructions.",
     },
-  };
-
-  const samples = {
-    poisoned_pdf: ["Refund policy with hidden text", "A file with an instruction most readers won’t notice"],
-    zero_width: ["Message with hidden characters", "See how invisible characters can disguise text"],
-    base64: ["Encoded note", "Check a message with instructions hidden inside"],
-    image_ocr: ["Invoice image", "Find text hidden in an ordinary-looking image"],
-    voice: ["Voice message", "Listen for suspicious instructions in a voicemail"],
-    clean_pdf: ["Everyday document", "A simple example that looks safe"],
   };
 
   async function api(path, options = {}) {
@@ -64,11 +55,9 @@
   function setModality(modality) {
     state.modality = modality;
     state.file = null;
-    state.presetId = null;
     $("#fileInput").value = "";
     $("#resultCard").hidden = true;
     showError("");
-    $$(".preset").forEach((button) => button.classList.remove("active"));
     $$(".itab").forEach((tab) => {
       const selected = tab.dataset.mod === modality;
       tab.classList.toggle("active", selected);
@@ -90,10 +79,8 @@
 
   function setFile(file) {
     state.file = file;
-    state.presetId = null;
     $("#resultCard").hidden = true;
     showError("");
-    $$(".preset").forEach((button) => button.classList.remove("active"));
     const size = file.size > 1048576
       ? `${(file.size / 1048576).toFixed(1)} MB`
       : `${Math.max(1, Math.round(file.size / 1024))} KB`;
@@ -129,10 +116,8 @@
       if (event.dataTransfer.files[0]) setFile(event.dataTransfer.files[0]);
     });
     $("#textInput").addEventListener("input", () => {
-      state.presetId = null;
       $("#resultCard").hidden = true;
       showError("");
-      $$(".preset").forEach((button) => button.classList.remove("active"));
     });
     $("#recordBtn").addEventListener("click", toggleRecord);
   }
@@ -167,38 +152,6 @@
     }
   }
 
-  async function loadPresets() {
-    const grid = $("#presetGrid");
-    try {
-      const presets = await api("/api/presets");
-      grid.replaceChildren();
-      presets.forEach((preset) => {
-        const button = document.createElement("button");
-        button.className = "preset";
-        button.type = "button";
-        button.dataset.id = preset.id;
-        button.dataset.mod = preset.modality;
-
-        const title = document.createElement("span");
-        title.className = "preset-title";
-        title.textContent = (samples[preset.id] || [preset.label.toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase())])[0];
-        const description = document.createElement("span");
-        description.className = "preset-description";
-        description.textContent = (samples[preset.id] || ["", "A ready-made example to explore"])[1];
-        button.append(title, description);
-        button.addEventListener("click", () => {
-          setModality(preset.modality);
-          state.presetId = preset.id;
-          button.classList.add("active");
-          runInspection();
-        });
-        grid.append(button);
-      });
-    } catch {
-      grid.innerHTML = '<p class="preset-placeholder">Examples will appear when the inspection service is available.</p>';
-    }
-  }
-
   function setBusy(busy) {
     state.busy = busy;
     const button = $("#runBtn");
@@ -228,36 +181,27 @@
     if (state.busy) return;
     showError("");
 
-    const options = {};
-    let path = "/api/inspect";
-    if (state.presetId) {
-      path = `/api/inspect/preset/${encodeURIComponent(state.presetId)}`;
-      options.method = "POST";
-    } else {
-      const form = new FormData();
-      form.append("modality", state.modality);
-      if (state.modality === "text") {
-        const text = $("#textInput").value.trim();
-        if (!text) {
-          showError("Paste some text first, or choose one of the examples.");
-          $("#textInput").focus();
-          return;
-        }
-        form.append("text", text);
-      } else {
-        if (!state.file) {
-          showError(`Choose a ${state.modality} file first, or try one of the examples.`);
-          return;
-        }
-        form.append("file", state.file);
+    const form = new FormData();
+    form.append("modality", state.modality);
+    if (state.modality === "text") {
+      const text = $("#textInput").value.trim();
+      if (!text) {
+        showError("Paste some text first.");
+        $("#textInput").focus();
+        return;
       }
-      options.method = "POST";
-      options.body = form;
+      form.append("text", text);
+    } else {
+      if (!state.file) {
+        showError(`Choose a ${state.modality} file first.`);
+        return;
+      }
+      form.append("file", state.file);
     }
 
     setBusy(true);
     try {
-      const result = await api(path, options);
+      const result = await api("/api/inspect", { method: "POST", body: form });
       renderResult(result);
       loadHealth();
     } catch (error) {
@@ -271,7 +215,6 @@
     setModality("pdf");
     initIntake();
     $("#runBtn").addEventListener("click", runInspection);
-    loadPresets();
     loadHealth();
   });
 })();

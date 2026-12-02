@@ -28,7 +28,6 @@ sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
 from injectguard import InjectGuard  # noqa: E402
-from web.presets import PRESETS, resolve_preset  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 BENCH_FILE = ROOT / "eval" / "reports" / "benchmark_results.json"
@@ -108,23 +107,6 @@ def health() -> dict[str, Any]:
         "decisions_logged": audit_count,
         "quarantined": quarantined,
     }
-
-
-@app.get("/api/presets")
-def presets() -> list[dict[str, Any]]:
-    return PRESETS
-
-
-@app.post("/api/inspect/preset/{preset_id}")
-def inspect_preset(preset_id: str) -> dict[str, Any]:
-    try:
-        raw, modality, label = resolve_preset(preset_id, openai_client=guard.judge.client)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Unknown preset")
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    size = len(raw) if isinstance(raw, (bytes, str)) else Path(raw).stat().st_size
-    return _run(raw, modality, label, size)
 
 
 @app.post("/api/inspect")
