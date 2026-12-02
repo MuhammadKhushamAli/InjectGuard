@@ -71,16 +71,11 @@ class DistilBertClassifier:
         self.threshold = threshold
 
         if not self.model_dir.exists() or not any(self.model_dir.iterdir()):
-            # Fallback to pre-trained HF model or base weights if local checkpoints are not yet fine-tuned
             model_target = "distilbert-base-uncased"
         else:
             model_target = str(self.model_dir)
 
-        if device is None:
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        else:
-            self.device = device
-
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.tokenizer = AutoTokenizer.from_pretrained(model_target)
         self.model = AutoModelForSequenceClassification.from_pretrained(model_target)
         self.model.to(self.device)
@@ -101,7 +96,6 @@ class DistilBertClassifier:
         with torch.no_grad():
             outputs = self.model(**inputs)
             probabilities = torch.softmax(outputs.logits, dim=-1)
-            # Probability of label 1 (INJECTION)
             score = probabilities[0][1].item()
         return float(score)
 
