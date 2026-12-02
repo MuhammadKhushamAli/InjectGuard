@@ -11,6 +11,7 @@ from injectguard.detectors.sanitiser import Sanitiser, SanitisedOutput
 from injectguard.models import ExtractedContent, InspectionDecision
 from injectguard.runtime.canary import CanaryInjectionResult, CanaryManager
 from injectguard.runtime.egress import EgressGuard, EgressVerificationResult
+from injectguard.runtime.spotlight import SpotlightGuard, SpotlightMode, SpotlightResult
 
 
 class InjectGuard(MultiModalLangGraphGuard):
@@ -38,6 +39,15 @@ class InjectGuard(MultiModalLangGraphGuard):
         )
         self.canary_manager = CanaryManager()
         self.egress_guard = EgressGuard()
+        self.spotlight_guard = SpotlightGuard()
+
+    def spotlight_data(
+        self,
+        untrusted_text: str,
+        mode: SpotlightMode = "delimiter",
+    ) -> SpotlightResult:
+        """Mark untrusted external content so the LLM treats it as data, not instructions."""
+        return self.spotlight_guard.wrap(untrusted_text, mode=mode)
 
     def protect_system_prompt(
         self,
@@ -85,6 +95,9 @@ __all__ = [
     "CanaryInjectionResult",
     "EgressGuard",
     "EgressVerificationResult",
+    "SpotlightGuard",
+    "SpotlightMode",
+    "SpotlightResult",
     "Sanitiser",
     "SanitisedOutput",
     "InspectionDecision",
