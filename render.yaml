@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: injectguard
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    disk:
+      name: injectguard-audit
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: INJECTGUARD_AUDIT_LOG
+        value: /var/data/audit.jsonl
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
