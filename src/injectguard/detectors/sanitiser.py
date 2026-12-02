@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 # Zero-width, invisible, and format control Unicode characters
 # Attackers insert these between letters (e.g. "i\u200Bgn\u200Core") to bypass naive string matching
 INVISIBLE_CHARS_REGEX = re.compile(
-    r"[\u200B-\u200D\uFEFF\u200E\u200F\u202A-\u202E\u00AD\u2060\u2061\u2062\u2063\u2064\u180E]"
+    r"[\u061C\u200B-\u200D\uFEFF\u200E\u200F\u202A-\u202E\u00AD\u180E\u2060-\u206F]"
 )
 
 # Common homoglyph mappings (Cyrillic/Greek lookalikes often used to spoof Latin letters)
